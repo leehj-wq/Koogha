@@ -127,6 +127,19 @@
         border-bottom-color: var(--border-strong);
       }
 
+      .nav-link-with-count {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      .nav-keeping-count {
+        color: #dc2626;
+        font-weight: 700;
+        font-size: 13px;
+        line-height: 1;
+      }
+
       .btn {
         display: inline-flex;
         align-items: center;
@@ -244,8 +257,8 @@
       /* Summary Strip: clean hairline stats, no card sandwiches */
       .summary-strip {
         display: grid;
-        grid-template-columns: repeat(3, minmax(96px, auto));
-        gap: 28px;
+        grid-template-columns: repeat(4, minmax(84px, auto));
+        gap: 24px;
         align-items: center;
       }
 
@@ -270,6 +283,10 @@
 
       .summary-value.keeping {
         color: var(--status-keeping);
+      }
+
+      .summary-value.expired {
+        color: var(--status-transfer);
       }
 
       .summary-value.returned {
@@ -593,6 +610,10 @@
         color: var(--status-keeping);
       }
 
+      .status-text.is-expired {
+        color: var(--status-transfer);
+      }
+
       .status-text.is-returned {
         color: var(--status-returned);
       }
@@ -741,7 +762,7 @@
           gap: 16px;
         }
 
-        .topbar-nav {
+        .topbar-nav a:not(.nav-link-with-count) {
           display: none;
         }
 
@@ -754,7 +775,8 @@
         }
 
         .summary-strip {
-          gap: 20px;
+          grid-template-columns: repeat(2, minmax(96px, auto));
+          gap: 16px 24px;
         }
       }
 
@@ -774,7 +796,10 @@
         <a href="#top" class="brand-title">분실물 보관·반환 대장</a>
         <nav class="topbar-nav" aria-label="주요 메뉴">
           <a href="#register-section">분실물 등록</a>
-          <a href="#list-section">보관 목록</a>
+          <a href="#list-section" class="nav-link-with-count">
+            <span>보관 목록</span>
+            <span id="topbar-keeping-count" class="nav-keeping-count tabular-nums" aria-label="보관중 물품 수">0</span>
+          </a>
           <a href="#calculator-section">보관 기한 계산</a>
         </nav>
         <div class="auth-controls">
@@ -805,6 +830,10 @@
           <div class="summary-metric">
             <span class="summary-label">보관중</span>
             <span id="stat-keeping" class="summary-value keeping tabular-nums">0건</span>
+          </div>
+          <div class="summary-metric">
+            <span class="summary-label">보관끝</span>
+            <span id="stat-expired" class="summary-value expired tabular-nums">0건</span>
           </div>
           <div class="summary-metric">
             <span class="summary-label">반환 완료</span>
@@ -941,7 +970,9 @@
           <div class="list-header">
             <div>
               <h2 id="list-heading" class="panel-title">등록된 분실물 목록</h2>
-              <p class="panel-desc">보관중인 물품을 반환 처리하면 상태가 ‘반환 완료’로 즉시 저장됩니다.</p>
+              <p id="list-desc" class="panel-desc">
+                보관중인 물품을 반환 처리하면 ‘반환 완료’로 저장되며, 보관 기한(14일) 경과 시 ‘보관끝’으로 표시됩니다.
+              </p>
             </div>
             <button type="button" id="refresh-btn" class="btn btn-secondary">목록 새로고침</button>
           </div>
@@ -955,6 +986,9 @@
               </button>
               <button type="button" class="filter-tab" data-filter="보관중" aria-selected="false">
                 보관중
+              </button>
+              <button type="button" class="filter-tab" data-filter="보관끝" aria-selected="false">
+                보관끝
               </button>
               <button type="button" class="filter-tab" data-filter="반환 완료" aria-selected="false">
                 반환 완료
@@ -1123,8 +1157,11 @@
       const searchInput = document.getElementById('search-input');
       const filterButtons = Array.from(document.querySelectorAll('.filter-tab'));
 
+      const topbarKeepingCount = document.getElementById('topbar-keeping-count');
+      const listDesc = document.getElementById('list-desc');
       const statTotal = document.getElementById('stat-total');
       const statKeeping = document.getElementById('stat-keeping');
+      const statExpired = document.getElementById('stat-expired');
       const statReturned = document.getElementById('stat-returned');
 
       // Application State
@@ -1251,22 +1288,64 @@
         return `${y}-${m}-${day}`;
       }
 
-      function updateStats() {
+      function getActiveRetentionDays() {
+        const parsed = Number(retentionDaysInput.value.trim());
+        if (Number.isInteger(parsed) && parsed >= 1) {
+          return parsed;
+        }
+        return 14;
+      }
+
+      function getElapsedDaysFromTimestamp(timestamp) {
+        if (!timestamp || typeof timestamp.toDate !== 'function') {
+          return 0;
+        }
+        const created = timestamp.toDate();
+        const createdUtc = Date.UTC(created.getFullYear(), created.getMonth(), created.getDate());
+        const now = new Date();
+        const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+        const msPerDay = 24 * 60 * 60 * 1000;
+        return Math.max(0, Math.round((todayUtc - createdUtc) / msPerDay));
+      }
+
+      function getDisplayStatus(item, retentionDays) {
+        if (item.status === '반환 완료') {
+          return '반환 완료';
+        }
+        const elapsedDays = getElapsedDaysFromTimestamp(item.createdAt);
+        return elapsedDays >= retentionDays ? '보관끝' : '보관중';
+      }
+
+      function updateStats(retentionDays) {
+        let keeping = 0;
+        let expired = 0;
+        let returned = 0;
+
+        for (const item of allItems) {
+          const displayStatus = getDisplayStatus(item, retentionDays);
+          if (displayStatus === '반환 완료') returned += 1;
+          else if (displayStatus === '보관끝') expired += 1;
+          else keeping += 1;
+        }
+
         const total = allItems.length;
-        const keeping = allItems.filter((item) => item.status === '보관중').length;
-        const returned = allItems.filter((item) => item.status === '반환 완료').length;
+        topbarKeepingCount.textContent = String(keeping);
         statTotal.textContent = `${total}건`;
         statKeeping.textContent = `${keeping}건`;
+        statExpired.textContent = `${expired}건`;
         statReturned.textContent = `${returned}건`;
+        listDesc.textContent = `보관중인 물품을 반환 처리하면 ‘반환 완료’로 저장되며, 보관 기한(${retentionDays}일) 경과 시 ‘보관끝’으로 표시됩니다.`;
       }
 
       function renderList() {
         listLoading.hidden = true;
-        updateStats();
+        const retentionDays = getActiveRetentionDays();
+        updateStats(retentionDays);
 
         const normalizedQuery = searchQuery.trim().toLowerCase();
         const filtered = allItems.filter((item) => {
-          const matchesStatus = activeFilter === '전체' || item.status === activeFilter;
+          const displayStatus = getDisplayStatus(item, retentionDays);
+          const matchesStatus = activeFilter === '전체' || displayStatus === activeFilter;
           if (!matchesStatus) return false;
           if (!normalizedQuery) return true;
           return (
@@ -1297,6 +1376,7 @@
 
         const fragment = document.createDocumentFragment();
         for (const item of filtered) {
+          const displayStatus = getDisplayStatus(item, retentionDays);
           const tr = document.createElement('tr');
 
           const tdName = document.createElement('td');
@@ -1318,9 +1398,14 @@
           const tdStatus = document.createElement('td');
           tdStatus.className = 'col-status';
           const statusSpan = document.createElement('span');
-          statusSpan.className =
-            item.status === '반환 완료' ? 'status-text is-returned' : 'status-text is-keeping';
-          statusSpan.textContent = item.status;
+          if (displayStatus === '반환 완료') {
+            statusSpan.className = 'status-text is-returned';
+          } else if (displayStatus === '보관끝') {
+            statusSpan.className = 'status-text is-expired';
+          } else {
+            statusSpan.className = 'status-text is-keeping';
+          }
+          statusSpan.textContent = displayStatus;
           tdStatus.appendChild(statusSpan);
 
           const tdAction = document.createElement('td');
@@ -1495,6 +1580,10 @@
 
       searchInput.addEventListener('input', () => {
         searchQuery = searchInput.value;
+        renderList();
+      });
+
+      retentionDaysInput.addEventListener('input', () => {
         renderList();
       });
 
