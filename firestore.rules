@@ -17,15 +17,24 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isValidLostItem(data) {
       return data.keys().hasAll(['itemName', 'category', 'location', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['itemName', 'category', 'location', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['itemName', 'category', 'location', 'status', 'createdAt', 'updatedAt', 'createdByUid']) &&
         data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80 &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
         data.location is string && data.location.size() >= 1 && data.location.size() <= 80 &&
         data.status is string && data.status in ['보관중', '반환 완료'] &&
         data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        data.updatedAt is timestamp &&
+        (!('createdByUid' in data) || (data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128));
     }
 
     match /test/connection {
@@ -37,13 +46,17 @@ service cloud.firestore {
       allow get: if isValidId(itemId);
       allow list: if true;
 
-      allow create: if isValidId(itemId) &&
+      allow create: if isVerifiedUser() &&
+        isValidId(itemId) &&
         isValidLostItem(incoming()) &&
+        incoming().keys().hasAll(['createdByUid']) &&
+        incoming().createdByUid == request.auth.uid &&
         incoming().status == '보관중' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      allow update: if isValidId(itemId) &&
+      allow update: if isVerifiedUser() &&
+        isValidId(itemId) &&
         isValidLostItem(incoming()) &&
         existing().status == '보관중' &&
         incoming().status == '반환 완료' &&

@@ -37,6 +37,13 @@
           "type": "string",
           "format": "date-time",
           "description": "최근 상태 변경 시각 (서버 타임스탬프)"
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "등록한 인증 사용자의 Firebase UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         }
       },
       "required": [

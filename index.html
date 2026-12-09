@@ -148,6 +148,11 @@
           transform 100ms cubic-bezier(0.16, 1, 0.3, 1);
       }
 
+      .btn[hidden],
+      .auth-email[hidden] {
+        display: none;
+      }
+
       .btn:focus-visible,
       input:focus-visible,
       button:focus-visible {
@@ -666,6 +671,64 @@
         border: 0;
       }
 
+      .auth-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-shrink: 0;
+      }
+
+      .auth-email {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        max-width: 190px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .auth-gate-box {
+        margin-bottom: 16px;
+        padding: 14px;
+        border: 1px solid var(--border-hairline);
+        border-radius: var(--radius-sm);
+        background-color: var(--bg-canvas);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .auth-gate-box[hidden],
+      .auth-signed-in-note[hidden] {
+        display: none;
+      }
+
+      .auth-gate-text {
+        margin: 0;
+        font-size: 13px;
+        color: var(--text-secondary);
+        line-height: 1.45;
+      }
+
+      .auth-signed-in-note {
+        margin: 0 0 14px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .field-input:disabled {
+        background-color: var(--bg-subtle);
+        color: var(--text-muted);
+        cursor: not-allowed;
+      }
+
+      .calc-verdict-error {
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--status-transfer);
+      }
+
       @media (max-width: 960px) {
         .workspace-grid {
           grid-template-columns: 1fr;
@@ -714,9 +777,15 @@
           <a href="#list-section">보관 목록</a>
           <a href="#calculator-section">보관 기한 계산</a>
         </nav>
-        <button type="button" id="focus-register-btn" class="btn btn-primary">
-          새 분실물 등록
-        </button>
+        <div class="auth-controls">
+          <span id="topbar-user-email" class="auth-email" hidden></span>
+          <button type="button" id="topbar-login-btn" class="btn btn-primary">
+            Google 로그인
+          </button>
+          <button type="button" id="topbar-logout-btn" class="btn btn-secondary" hidden>
+            로그아웃
+          </button>
+        </div>
       </div>
     </header>
 
@@ -750,8 +819,17 @@
           <section id="register-section" class="panel" aria-labelledby="register-heading">
             <div class="panel-header">
               <h2 id="register-heading" class="panel-title">분실물 등록</h2>
-              <p class="panel-desc">개인정보 없이 물품 정보만 기록되며 초기 상태는 ‘보관중’으로 저장됩니다.</p>
+              <p class="panel-desc">Google 로그인 후 개인정보 없이 물품 정보만 기록되며 초기 상태는 ‘보관중’으로 저장됩니다.</p>
             </div>
+
+            <div id="register-auth-gate" class="auth-gate-box">
+              <p class="auth-gate-text">분실물을 등록하려면 먼저 Google 계정으로 로그인해야 합니다.</p>
+              <button type="button" id="register-login-btn" class="btn btn-primary">
+                Google 로그인
+              </button>
+            </div>
+
+            <p id="register-auth-status" class="auth-signed-in-note" hidden></p>
 
             <form id="register-form" class="form-stack" novalidate>
               <div class="field">
@@ -934,6 +1012,13 @@
     <script type="module">
       import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-app.js';
       import {
+        getAuth,
+        GoogleAuthProvider,
+        signInWithPopup,
+        signOut,
+        onAuthStateChanged,
+      } from 'https://www.gstatic.com/firebasejs/11.4.0/firebase-auth.js';
+      import {
         getFirestore,
         collection,
         addDoc,
@@ -960,6 +1045,8 @@
       };
 
       const app = initializeApp(firebaseConfig);
+      const auth = getAuth(app);
+      const googleProvider = new GoogleAuthProvider();
       const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
       const COLLECTION_NAME = 'lostItems';
 
@@ -975,6 +1062,18 @@
       function handleFirestoreError(error, operationType, path) {
         const errInfo = {
           error: error instanceof Error ? error.message : String(error),
+          authInfo: {
+            userId: auth.currentUser?.uid || null,
+            email: auth.currentUser?.email || null,
+            emailVerified: auth.currentUser?.emailVerified ?? null,
+            isAnonymous: auth.currentUser?.isAnonymous ?? null,
+            tenantId: auth.currentUser?.tenantId || null,
+            providerInfo:
+              auth.currentUser?.providerData?.map((provider) => ({
+                providerId: provider.providerId,
+                email: provider.email,
+              })) || [],
+          },
           operationType,
           path,
         };
@@ -993,7 +1092,13 @@
       }
 
       // DOM Elements
-      const focusRegisterBtn = document.getElementById('focus-register-btn');
+      const topbarUserEmail = document.getElementById('topbar-user-email');
+      const topbarLoginBtn = document.getElementById('topbar-login-btn');
+      const topbarLogoutBtn = document.getElementById('topbar-logout-btn');
+      const registerAuthGate = document.getElementById('register-auth-gate');
+      const registerLoginBtn = document.getElementById('register-login-btn');
+      const registerAuthStatus = document.getElementById('register-auth-status');
+
       const registerForm = document.getElementById('register-form');
       const itemNameInput = document.getElementById('item-name');
       const itemCategoryInput = document.getElementById('item-category');
@@ -1023,6 +1128,8 @@
       const statReturned = document.getElementById('stat-returned');
 
       // Application State
+      let currentUser = null;
+      let authReady = false;
       let allItems = [];
       let activeFilter = '전체';
       let searchQuery = '';
@@ -1039,10 +1146,84 @@
 
       baseDateInput.value = getLocalTodayString();
 
-      focusRegisterBtn.addEventListener('click', () => {
-        itemNameInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        itemNameInput.focus();
+      function updateAuthUI() {
+        const isSignedIn = Boolean(currentUser);
+
+        topbarLoginBtn.hidden = isSignedIn;
+        topbarLogoutBtn.hidden = !isSignedIn;
+        if (isSignedIn) {
+          const emailLabel = currentUser.email || 'Google 계정';
+          topbarUserEmail.textContent = emailLabel;
+          topbarUserEmail.hidden = false;
+          registerAuthGate.hidden = true;
+          registerAuthStatus.textContent = `로그인 계정 · ${emailLabel}`;
+          registerAuthStatus.hidden = false;
+        } else {
+          topbarUserEmail.textContent = '';
+          topbarUserEmail.hidden = true;
+          registerAuthGate.hidden = false;
+          registerAuthStatus.textContent = '';
+          registerAuthStatus.hidden = true;
+        }
+
+        itemNameInput.disabled = !isSignedIn;
+        itemCategoryInput.disabled = !isSignedIn;
+        itemLocationInput.disabled = !isSignedIn;
+        registerSubmitBtn.disabled = !isSignedIn;
+      }
+
+      async function handleGoogleLogin() {
+        setRegisterFeedback('', '');
+        clearListError();
+        topbarLoginBtn.disabled = true;
+        registerLoginBtn.disabled = true;
+        try {
+          await signInWithPopup(auth, googleProvider);
+          setRegisterFeedback('Google 계정으로 로그인되었습니다.', 'success');
+        } catch (error) {
+          const code = error && typeof error === 'object' ? error.code : '';
+          if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+            setRegisterFeedback('Google 로그인이 취소되었습니다.', 'error');
+          } else if (code === 'auth/unauthorized-domain') {
+            setRegisterFeedback(
+              '현재 도메인이 Firebase 승인 도메인에 등록되지 않았습니다. Firebase 콘솔에서 도메인을 추가해 주세요.',
+              'error'
+            );
+          } else if (code === 'auth/popup-blocked') {
+            setRegisterFeedback('브라우저에서 로그인 팝업이 차단되었습니다. 팝업 허용 후 다시 시도해 주세요.', 'error');
+          } else {
+            console.error('Google Sign-In Error:', error);
+            setRegisterFeedback('Google 로그인 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.', 'error');
+          }
+        } finally {
+          topbarLoginBtn.disabled = false;
+          registerLoginBtn.disabled = false;
+        }
+      }
+
+      async function handleGoogleLogout() {
+        setRegisterFeedback('', '');
+        clearListError();
+        try {
+          await signOut(auth);
+          setRegisterFeedback('로그아웃되었습니다.', '');
+        } catch (error) {
+          console.error('Sign-Out Error:', error);
+          setRegisterFeedback('로그아웃 중 오류가 발생했습니다.', 'error');
+        }
+      }
+
+      topbarLoginBtn.addEventListener('click', handleGoogleLogin);
+      registerLoginBtn.addEventListener('click', handleGoogleLogin);
+      topbarLogoutBtn.addEventListener('click', handleGoogleLogout);
+
+      onAuthStateChanged(auth, (user) => {
+        currentUser = user;
+        authReady = true;
+        updateAuthUI();
       });
+
+      updateAuthUI();
 
       function setRegisterFeedback(message, type) {
         registerFeedback.textContent = message;
@@ -1225,10 +1406,15 @@
         }
       });
 
-      // Register Lost Item
+      // Register Lost Item (Google Auth required)
       registerForm.addEventListener('submit', async (event) => {
         event.preventDefault();
         setRegisterFeedback('', '');
+
+        if (!authReady || !currentUser) {
+          setRegisterFeedback('분실물을 등록하려면 먼저 Google 로그인을 해주세요.', 'error');
+          return;
+        }
 
         const itemName = itemNameInput.value.trim().slice(0, 80);
         const category = itemCategoryInput.value.trim().slice(0, 40);
@@ -1251,6 +1437,7 @@
             category,
             location,
             status: '보관중',
+            createdByUid: currentUser.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -1260,9 +1447,9 @@
           itemNameInput.focus();
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, COLLECTION_NAME);
-          setRegisterFeedback('등록에 실패했습니다. 잠시 후 다시 시도해 주세요.', 'error');
+          setRegisterFeedback('등록에 실패했습니다. 로그인 상태와 네트워크를 확인해 주세요.', 'error');
         } finally {
-          registerSubmitBtn.disabled = false;
+          registerSubmitBtn.disabled = !currentUser;
           registerSubmitBtn.textContent = '등록하기';
         }
       });
@@ -1270,6 +1457,11 @@
       // Mark Item as Returned
       async function handleMarkReturned(itemId) {
         if (!itemId || updatingIds.has(itemId)) return;
+        if (!authReady || !currentUser) {
+          showListError('반환 완료 처리를 하려면 먼저 Google 로그인을 해주세요.');
+          return;
+        }
+
         updatingIds.add(itemId);
         renderList();
 
@@ -1319,9 +1511,7 @@
         calcResultBox.textContent = '';
 
         const p = document.createElement('div');
-        p.className = 'calc-verdict';
-        p.style.color = 'var(--status-transfer)';
-        p.style.fontSize = '14px';
+        p.className = 'calc-verdict-error';
         p.textContent = message;
         calcResultBox.appendChild(p);
       }
